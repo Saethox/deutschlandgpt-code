@@ -59,8 +59,15 @@ Nix-Store schreibgeschützt ist. Stattdessen den Flake-Input aktualisieren:
 nix flake update deutschlandgpt-code
 ```
 
-Für Maintainer: `./update.sh` liest `stable/latest.json` von upstream und trägt
-Version und Prüfsummen in `package.nix` ein.
+Neue Versionen kommen automatisch: Der Workflow `.github/workflows/update.yml`
+führt täglich `./update.sh` aus, montags zusätzlich `nix flake update`, baut das
+Ergebnis auf Linux und macOS und pusht es nach `main`.
+
+`./update.sh` liest `stable/latest.json` von upstream, lädt jedes Release-Archiv,
+prüft seine ed25519-Signatur mit `keys/release.pem` und trägt Version und die
+selbst berechnete Prüfsumme in `package.nix` ein. Der Schlüssel ist derjenige,
+den das upstream-Binary selbst enthält. Wechselt upstream ihn, schlägt das Update
+fehl, bis jemand `keys/release.pem` von Hand erneuert.
 
 Anmeldedaten liegen im Schlüsselbund oder in `~/.deutschlandgpt/credentials.json`
 und bleiben bei Updates erhalten.

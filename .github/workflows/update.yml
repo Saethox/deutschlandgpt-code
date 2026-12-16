@@ -1,0 +1,126 @@
+name: update
+
+# Daily: bump deutschlandgpt-code to upstream's stable release (signature-checked
+# by update.sh). Mondays, and on request: also update flake.lock. A change is
+# built and run on Linux and macOS before it is pushed to main.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      flake-lock:
+        description: Also update flake.lock
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      message: ${{ steps.diff.outputs.message }}
+      unknown-targets: ${{ steps.pkg.outputs.unknown_targets }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Bump package to upstream stable
+        id: pkg
+        run: ./update.sh
+
+      - name: Update flake.lock
+        id: lock
+        if: github.event.schedule == '41 4 * * 1' || inputs.flake-lock
+        run: nix flake update
+
+      - name: Collect changes
+        id: diff
+        env:
+          UPDATED: ${{ steps.pkg.outputs.updated }}
+          OLD: ${{ steps.pkg.outputs.old }}
+          NEW: ${{ steps.pkg.outputs.new }}
+        run: |
+          if git diff --quiet; then
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --stat
+          if [ "$UPDATED" = true ]; then
+            subject="deutschlandgpt-code: $OLD -> $NEW"
+            git diff --quiet flake.lock || subject="$subject; update flake.lock"
+          else
+            subject="flake.lock: update"
+          fi
+          echo "changed=true" >>"$GITHUB_OUTPUT"
+          echo "message=$subject" >>"$GITHUB_OUTPUT"
+
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: update
+          path: |
+            package.nix
+            flake.lock
+          retention-days: 7
+
+  build:
+    needs: bump
+    if: needs.bump.outputs.changed == 'true'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: update
+      - uses: cachix/install-nix-action@v32
+      - name: Check flake
+        run: nix flake check
+      - name: Build (runs --version)
+        run: nix build -L .#default
+      - run: ./result/bin/deutschlandgpt-code --version
+
+  push:
+    needs: [bump, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: update
+      - name: Commit and push to main
+        env:
+          MESSAGE: ${{ needs.bump.outputs.message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -am "$MESSAGE"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+  # Runs after a successful bump too, so a new upstream target fails the run
+  # (and sends the usual failure mail) without holding back the update.
+  new-targets:
+    needs: [bump, push]
+    if: always() && needs.bump.result == 'success' && needs.bump.outputs.unknown-targets != ''
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TARGETS: ${{ needs.bump.outputs.unknown-targets }}
+        run: |
+          echo "::error::upstream publishes targets that package.nix does not use: $TARGETS"
+          exit 1
